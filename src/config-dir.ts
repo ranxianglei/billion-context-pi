@@ -51,6 +51,51 @@ export function resolveConfigDirName(host: HostConfigSurface, home: string): str
 export const CONFIG_DIR_NAME: string = resolveConfigDirName(piModule as unknown as HostConfigSurface, homedir());
 
 /**
+ * pi's agent dir (e.g. ~/.pi/agent), honoring the agent-dir env override
+ * (PI_CODING_AGENT_DIR, or the fork's <APP>_CODING_AGENT_DIR). Delegates to the
+ * host's getAgentDir() — the single source of truth — and falls back to the
+ * default layout when the host does not export it (or it throws). This is the
+ * one place the adapter learns where pi actually put its agent dir, so every
+ * pi-relative path in this package derives from here (#700).
+ */
+export function agentDir(): string {
+  const get = piModule.getAgentDir;
+  if (typeof get === "function") {
+    try {
+      const d = get();
+      if (typeof d === "string" && d.length > 0) return d;
+    } catch {
+      // host threw — fall through to the default layout
+    }
+  }
+  return path.join(homedir(), CONFIG_DIR_NAME, "agent");
+}
+
+/**
+ * True when the agent-dir env override is in effect: getAgentDir() then returns
+ * a directory the user pointed at directly, which is the config root itself
+ * (not the parent of the default <agent> subdir). The default layout
+ * (homedir + resolved CONFIG_DIR_NAME + "agent") equals getAgentDir() for every
+ * standard host when the override is absent, so a mismatch means the override
+ * moved the agent dir.
+ */
+function agentDirOverridden(): boolean {
+  return agentDir() !== path.join(homedir(), CONFIG_DIR_NAME, "agent");
+}
+
+/**
+ * Global user config path (acp.json, acp.log, acp/packs, …). Default:
+ * ~/.<CONFIG_DIR_NAME>/<segments> via userConfigPath (keeping the fork legacy
+ * ".pi" fallback). When the agent-dir env override is set, the file lives
+ * directly under the directory the user pointed at: <agentDir>/<segments> —
+ * pi's getAgentDir() returns that directory verbatim and it is the config root.
+ */
+export function globalConfigPath(...segments: string[]): string {
+  if (agentDirOverridden()) return path.join(agentDir(), ...segments);
+  return userConfigPath(homedir(), ...segments);
+}
+
+/**
  * `<root>/<name>/<segments>` for a user-authored file (acp.json, prompt packs). When
  * `name` is not ".pi", an existing `<root>/.pi/<segments>` is still used while the
  * host's own path does not exist: earlier releases read ".pi" on every host, and Prime
@@ -67,7 +112,9 @@ export function userConfigPath(root: string, ...segments: string[]): string {
   return userConfigPathIn(CONFIG_DIR_NAME, root, ...segments);
 }
 
-/** Global then project acp.json; later entries override earlier ones. */
+/** Global then project acp.json; later entries override earlier ones. The
+ *  global entry honors the agent-dir env override (PI_CODING_AGENT_DIR) via
+ *  globalConfigPath; the project entry is always <cwd>/<name>/acp.json (#700). */
 export function acpJsonFiles(cwd: string): string[] {
-  return [userConfigPath(homedir(), "acp.json"), userConfigPath(cwd, "acp.json")];
+  return [globalConfigPath("acp.json"), userConfigPath(cwd, "acp.json")];
 }

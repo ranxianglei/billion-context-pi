@@ -1,5 +1,4 @@
 import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
 import {
   builtinSource,
   createDirPackSource,
@@ -13,7 +12,7 @@ import {
 import type { Pack, PackResolver, PackSource, PackSurface, PromptPackFile, Prompts } from "acp-kernel";
 import type { AdapterConfig } from "./config.js";
 import { resolveCompress } from "./config.js";
-import { acpJsonFiles, userConfigPath } from "./config-dir.js";
+import { acpJsonFiles, globalConfigPath, userConfigPath } from "./config-dir.js";
 import { sanitizePromptSections, type PiPromptSections } from "./system-prompt.js";
 import { sanitizeToolPrompts, type AcpToolName, type NudgeSectionsConfig, type ToolPromptsConfig } from "./surface.js";
 
@@ -23,7 +22,7 @@ export type { Pack, PackResolver, PackSource, PackSurface, PromptPackFile };
 export function defaultPackSources(cwd: string): PackSource[] {
   return kernelPackSources({
     projectDir: userConfigPath(cwd, "acp", "packs"),
-    userDirs: [userConfigPath(homedir(), "acp", "packs")],
+    userDirs: [globalConfigPath("acp", "packs")],
   });
 }
 

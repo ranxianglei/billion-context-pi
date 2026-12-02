@@ -2,9 +2,8 @@ import { readFile, writeFile, mkdir, access } from "node:fs/promises";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFile } from "node:child_process";
-import { homedir } from "node:os";
 import { createHash } from "node:crypto";
-import { CONFIG_DIR_NAME } from "./config-dir.js";
+import { agentDir } from "./config-dir.js";
 import { debug, logInfo, logWarn } from "./log.js";
 
 declare const CURRENT_VERSION: string;
@@ -30,7 +29,7 @@ function locationKey(location: string): string {
 // Keyed by the extension dir so each installed copy throttles independently.
 const throttleFileFor = (extDir?: string): string => {
   if (process.env.ACP_UPDATE_THROTTLE_FILE) return process.env.ACP_UPDATE_THROTTLE_FILE;
-  const base = join(homedir(), CONFIG_DIR_NAME, "agent");
+  const base = agentDir();
   return extDir ? join(base, `.billion-context-pi-update-check-${locationKey(extDir)}`) : join(base, ".billion-context-pi-update-check");
 };
 // Persistent marker for an install location that failed with a permission
@@ -38,7 +37,7 @@ const throttleFileFor = (extDir?: string): string => {
 // a read-only global prefix can never be fixed by re-running npm install, so
 // retrying is a pure infinite loop (issue #267). The user must `npm i -g`.
 export const readOnlyMarkerFile = (extDir: string): string =>
-  join(homedir(), CONFIG_DIR_NAME, "agent", `.billion-context-pi-readonly-${locationKey(extDir)}`);
+  join(agentDir(), `.billion-context-pi-readonly-${locationKey(extDir)}`);
 
 // Guards against concurrent checks: the context event fires on every LLM call,
 // so several can race past the throttle read before any writes the timestamp.

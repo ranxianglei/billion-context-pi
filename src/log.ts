@@ -1,7 +1,6 @@
 import { appendFileSync, mkdirSync, statSync, renameSync, existsSync } from "node:fs";
 import * as path from "node:path";
-import { homedir } from "node:os";
-import { CONFIG_DIR_NAME } from "./config-dir.js";
+import { globalConfigPath } from "./config-dir.js";
 
 const MAX_BYTES = 10 * 1024 * 1024;
 
@@ -9,7 +8,7 @@ const ENV_DEBUG =
   process.env.ACP_DEBUG === "1" || process.env.ACP_DEBUG === "true";
 
 function resolveLogFile(): string {
-  return process.env.ACP_LOG_FILE ?? path.join(homedir(), CONFIG_DIR_NAME, "acp.log");
+  return process.env.ACP_LOG_FILE ?? globalConfigPath("acp.log");
 }
 
 let runtimeDebug: boolean | null = null;
