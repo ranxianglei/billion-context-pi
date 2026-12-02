@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import * as path from "node:path";
-import { CONFIG_DIR_NAME, acpJsonFiles, resolveConfigDirName, userConfigPathIn } from "../src/config-dir.js";
+import { CONFIG_DIR_NAME, acpJsonFiles, agentDir, globalConfigPath, resolveConfigDirName, userConfigPathIn } from "../src/config-dir.js";
 
 const HOME = path.resolve("/home/tester");
 const agentDirAt = (...segments: string[]) => () => path.join(HOME, ...segments);
@@ -85,6 +85,67 @@ test("#574 userConfigPathIn: legacy fallback also covers directories (prompt pac
 });
 
 test("#574 acpJsonFiles: global then project, under the real pi package", () => {
+  withAgentDirEnv(undefined, () => {
+    const cwd = path.resolve("/work/project");
+    assert.deepEqual(acpJsonFiles(cwd), [path.join(homedir(), ".pi", "acp.json"), path.join(cwd, ".pi", "acp.json")]);
+  });
+});
+
+function withAgentDirEnv(value: string | undefined, run: () => void): void {
+  const prev = process.env.PI_CODING_AGENT_DIR;
+  const hadPrev = prev !== undefined;
+  if (value === undefined) delete process.env.PI_CODING_AGENT_DIR;
+  else process.env.PI_CODING_AGENT_DIR = value;
+  try {
+    run();
+  } finally {
+    if (hadPrev) process.env.PI_CODING_AGENT_DIR = prev;
+    else delete process.env.PI_CODING_AGENT_DIR;
+  }
+}
+
+const OVERRIDE_DIR = "/home/tester/.config/pi";
+
+test("#700 agentDir: default (no env) is ~/.pi/agent", () => {
+  withAgentDirEnv(undefined, () => {
+    assert.equal(agentDir(), path.join(homedir(), ".pi", "agent"));
+  });
+});
+
+test("#700 agentDir: PI_CODING_AGENT_DIR override returns the pointed dir verbatim", () => {
+  withAgentDirEnv(OVERRIDE_DIR, () => {
+    assert.equal(agentDir(), OVERRIDE_DIR);
+  });
+});
+
+test("#700 agentDir: PI_CODING_AGENT_DIR tilde is expanded to homedir", () => {
+  withAgentDirEnv("~/x/pi", () => {
+    assert.equal(agentDir(), path.join(homedir(), "x", "pi"));
+  });
+});
+
+test("#700 globalConfigPath: default (no env) is ~/.pi/<segs>", () => {
+  withAgentDirEnv(undefined, () => {
+    assert.equal(globalConfigPath("acp.json"), path.join(homedir(), ".pi", "acp.json"));
+    assert.equal(globalConfigPath("acp.log"), path.join(homedir(), ".pi", "acp.log"));
+    assert.equal(globalConfigPath("acp", "packs"), path.join(homedir(), ".pi", "acp", "packs"));
+  });
+});
+
+test("#700 globalConfigPath: env override puts files under the pointed dir", () => {
+  withAgentDirEnv(OVERRIDE_DIR, () => {
+    assert.equal(globalConfigPath("acp.json"), path.join(OVERRIDE_DIR, "acp.json"));
+    assert.equal(globalConfigPath("acp.log"), path.join(OVERRIDE_DIR, "acp.log"));
+    assert.equal(globalConfigPath("acp", "packs"), path.join(OVERRIDE_DIR, "acp", "packs"));
+  });
+});
+
+test("#700 acpJsonFiles: env override moves the global entry, project entry stays .pi", () => {
   const cwd = path.resolve("/work/project");
-  assert.deepEqual(acpJsonFiles(cwd), [path.join(homedir(), ".pi", "acp.json"), path.join(cwd, ".pi", "acp.json")]);
+  withAgentDirEnv(OVERRIDE_DIR, () => {
+    assert.deepEqual(acpJsonFiles(cwd), [
+      path.join(OVERRIDE_DIR, "acp.json"),
+      path.join(cwd, ".pi", "acp.json"),
+    ]);
+  });
 });

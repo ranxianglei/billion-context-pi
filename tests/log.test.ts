@@ -99,6 +99,31 @@ test("log lines carry ISO timestamp, level and scope", async () => {
   await rm(path.dirname(file), { recursive: true, force: true });
 });
 
+test("#700 default log file honors PI_CODING_AGENT_DIR (not ~/.pi/acp.log)", async () => {
+  const overrideDir = await mkdir(path.join(tmpdir(), `acp-log-env-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`), { recursive: true });
+  const prevAgentDir = process.env.PI_CODING_AGENT_DIR;
+  const hadAgentDir = prevAgentDir !== undefined;
+  const prevLogFile = process.env.ACP_LOG_FILE;
+  const hadLogFile = prevLogFile !== undefined;
+  process.env.PI_CODING_AGENT_DIR = overrideDir;
+  delete process.env.ACP_LOG_FILE;
+  try {
+    const log = await import(`../src/log.js?t=${Date.now()}-${Math.random()}`);
+    log.setDebugEnabled(false);
+    log.logInfo("env", { event: "probe" });
+    log.closeLogStream();
+    const expected = path.join(overrideDir, "acp.log");
+    const content = await readFile(expected, "utf8");
+    assert.match(content, /\[info\] \[env\] event=probe/);
+  } finally {
+    if (hadAgentDir) process.env.PI_CODING_AGENT_DIR = prevAgentDir;
+    else delete process.env.PI_CODING_AGENT_DIR;
+    if (hadLogFile) process.env.ACP_LOG_FILE = prevLogFile;
+    else delete process.env.ACP_LOG_FILE;
+    await rm(overrideDir, { recursive: true, force: true });
+  }
+});
+
 test("rotation renames oversized file to .old", async () => {
   const dir = path.join(tmpdir(), `acp-log-rot-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
   await mkdir(dir, { recursive: true });

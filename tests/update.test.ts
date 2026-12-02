@@ -481,6 +481,22 @@ test("autoInstallLatest: non-permission failure (404) → failed, no stop-retry 
   rmSync(fx.root, { recursive: true, force: true });
 });
 
+test("#700 readOnlyMarkerFile honors PI_CODING_AGENT_DIR (not ~/.pi/agent)", () => {
+  const overrideDir = mkdtempSync(join(tmpdir(), "acp-marker-env-"));
+  const prevAgentDir = process.env.PI_CODING_AGENT_DIR;
+  const hadAgentDir = prevAgentDir !== undefined;
+  process.env.PI_CODING_AGENT_DIR = overrideDir;
+  try {
+    const marker = readOnlyMarkerFile("/some/ext/dir");
+    assert.ok(marker.startsWith(join(overrideDir, ".billion-context-pi-readonly-")), `marker under override dir: ${marker}`);
+    assert.ok(!marker.includes(join(FAKE_HOME, CONFIG_DIR_NAME)), "marker not under the default ~/.pi/agent");
+  } finally {
+    if (hadAgentDir) process.env.PI_CODING_AGENT_DIR = prevAgentDir;
+    else delete process.env.PI_CODING_AGENT_DIR;
+    rmSync(overrideDir, { recursive: true, force: true });
+  }
+});
+
 test("checkForUpdate: read-only marker present → skips npm view entirely + notifies once per process", async () => {
   resetUpdateStateForTest();
   const extDir = await findExtensionDir();

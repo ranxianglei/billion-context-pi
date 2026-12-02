@@ -10,9 +10,8 @@
  * `subagents.agentOverrides[name].tools = frontmatter tools + ACP tools`.
  */
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
-import { CONFIG_DIR_NAME } from "./config-dir.js";
+import { agentDir, CONFIG_DIR_NAME } from "./config-dir.js";
 
 /** The four ACP tools to ensure on every pi-subagents builtin agent. */
 export const ACP_TOOLS = ["compress", "decompress", "search_context", "acp_status"] as const;
@@ -42,16 +41,12 @@ export interface SetupOptions {
 
 /**
  * Resolve the pi agent config directory (e.g. ~/.pi/agent), honoring the
- * PI_CODING_AGENT_DIR environment variable (mirroring pi's own resolution).
+ * PI_CODING_AGENT_DIR environment variable. Delegates to the shared
+ * config-dir resolver so this module and the global config paths can never
+ * disagree about where pi put its agent dir (#700).
  */
 export function resolveAgentDir(): string {
-  const envDir = process.env.PI_CODING_AGENT_DIR;
-  if (envDir) {
-    if (envDir === "~") return os.homedir();
-    if (envDir.startsWith("~/")) return path.join(os.homedir(), envDir.slice(2));
-    return envDir;
-  }
-  return path.join(os.homedir(), CONFIG_DIR_NAME, "agent");
+  return agentDir();
 }
 
 interface AgentOverride {
