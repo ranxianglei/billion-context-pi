@@ -231,6 +231,9 @@ export function wireToolGuardrails(pi: ExtensionAPI, runtime: AcpRuntime): void 
       logWarn("guardrail", { event: "repetition-abort", sid, tool: decision.toolName, count: decision.count });
       if (ctx.hasUI) ctx.ui.notify(`[ACP] ${msg}`, "warning");
       pendingAborts.add(sid);
+      // `terminate` stops the rest of the tool batch on Pi >= 1.0 and is
+      // ignored on Pi 0.83, whose ToolCallEventResult has no such field —
+      // the cast smuggles it past the 0.83 type without a dependency bump.
       return { block: true, reason: msg, terminate: true } as { block: true; reason: string };
     }
     if (decision.action === "warn") {
