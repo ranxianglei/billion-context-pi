@@ -200,6 +200,13 @@ function buildRepetitionAbortNotice(toolName: string, count: number): string {
 export function wireToolGuardrails(pi: ExtensionAPI, runtime: AcpRuntime): void {
   const trackers = new Map<string, RepetitionTracker>();
   const pendingWarns = new Map<string, number>();
+  // Sessions whose repetition guard triggered an abort on the current tool
+  // call. Deferred to `tool_execution_end` (rather than calling `ctx.abort()`
+  // synchronously inside `tool_call`) because Pi's `prepareToolCall` checks
+  // `signal?.aborted` BEFORE `beforeResult?.block` — aborting synchronously
+  // inside `tool_call` causes Pi to discard `reason` and persist a generic
+  // `"Operation aborted"` toolResult, hiding the BLOCKED notice from the model.
+  const pendingAborts = new Set<string>();
 
   pi.on("tool_call", (event, ctx) => {
     if (isBashToolCall(event)) {
@@ -223,17 +230,37 @@ export function wireToolGuardrails(pi: ExtensionAPI, runtime: AcpRuntime): void 
       const msg = buildRepetitionAbortNotice(decision.toolName, decision.count);
       logWarn("guardrail", { event: "repetition-abort", sid, tool: decision.toolName, count: decision.count });
       if (ctx.hasUI) ctx.ui.notify(`[ACP] ${msg}`, "warning");
-      try {
-        ctx.abort();
-      } catch {
-        // mid-tool abort is best-effort; the block below guarantees the refusal
-      }
-      return { block: true, reason: msg };
+      pendingAborts.add(sid);
+      // `terminate` stops the rest of the tool batch on Pi >= 1.0 and is
+      // ignored on Pi 0.83, whose ToolCallEventResult has no such field —
+      // the cast smuggles it past the 0.83 type without a dependency bump.
+      return { block: true, reason: msg, terminate: true } as { block: true; reason: string };
     }
     if (decision.action === "warn") {
       logInfo("guardrail", { event: "repetition-warn", sid, tool: decision.toolName, count: decision.count });
       pendingWarns.set(event.toolCallId, decision.count);
     }
+  });
+
+  // Fire the deferred abort once Pi has finalized the blocked toolResult with
+  // its `reason` text intact (works on both Pi 0.83 and Pi >= 1.5), and reset
+  // the tracker when the agent finishes the turn so a later extension/intercom
+  // wake-up starts from a clean count instead of immediately re-aborting on its
+  // very first call.
+  pi.on("tool_execution_end", (_event, ctx) => {
+    const sid = ctx.sessionManager.getSessionId();
+    if (!pendingAborts.delete(sid)) return;
+    try {
+      ctx.abort();
+    } catch {
+      // mid-tool abort is best-effort; the block + terminate result already stopped execution
+    }
+  });
+
+  pi.on("agent_end", (_event, ctx) => {
+    const sid = ctx.sessionManager.getSessionId();
+    pendingAborts.delete(sid);
+    trackers.get(sid)?.reset();
   });
 
   pi.on("tool_result", (event) => {
@@ -275,6 +302,8 @@ export function wireToolGuardrails(pi: ExtensionAPI, runtime: AcpRuntime): void 
     trackers.get(ctx.sessionManager.getSessionId())?.reset();
   });
   pi.on("session_shutdown", (_e, ctx) => {
-    trackers.delete(ctx.sessionManager.getSessionId());
+    const sid = ctx.sessionManager.getSessionId();
+    trackers.delete(sid);
+    pendingAborts.delete(sid);
   });
 }
