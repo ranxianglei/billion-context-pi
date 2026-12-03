@@ -386,6 +386,23 @@ export function coreOutToAgentMessages(
   return out;
 }
 
+/** Parse a session entry's timestamp into epoch milliseconds, falling back to
+ *  0 (epoch) when it is missing or unparseable. pi-ai's
+ *  getLastAssistantUsageInfo tracks latestPrefixTimestamp with Math.max and
+ *  gates each assistant's usage on `timestamp >= latestPrefixTimestamp`, so a
+ *  NaN or a "now" value on a mid-transcript message silently invalidates
+ *  usage-based context estimation for the whole suffix (overestimate →
+ *  max_tokens clamp → truncated replies). 0 is older than every real
+ *  timestamp, so it never invalidates the prefix. */
+function entryTimestampToEpochMs(value: unknown): number {
+  const parsed = typeof value === "number"
+    ? value
+    : typeof value === "string"
+      ? Date.parse(value)
+      : Number.NaN;
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
 /** Build the id → original-AgentMessage map that coreOutToAgentMessages()
  *  restores from. `message` entries keep their original verbatim;
  *  `custom_message` entries are restored as role:"custom" with
@@ -418,7 +435,7 @@ export function collectOriginals(entries: Array<{
         content,
         display: entry.display ?? true,
         details: entry.details,
-        timestamp: entry.timestamp ? new Date(entry.timestamp).getTime() : Date.now(),
+        timestamp: entryTimestampToEpochMs(entry.timestamp),
       } as AgentMessage);
     }
   }

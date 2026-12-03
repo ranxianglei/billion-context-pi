@@ -305,6 +305,35 @@ test("issue #691 end-to-end: restored role:custom is projected to user by Pi's c
   assert.equal(llmCustom.role, "user", "convertToLlm projects role:custom → role:user for the provider");
 });
 
+test("collectOriginals: custom_message timestamp falls back to epoch 0 when missing or unparseable (#691 robustness)", () => {
+  const mk = (id: string, timestamp?: string) =>
+    ({
+      type: "custom_message",
+      id,
+      parentId: null,
+      customType: "t",
+      content: "x",
+      display: true,
+      timestamp,
+    } as SessionEntry);
+
+  const entries: SessionEntry[] = [
+    mk("valid", "2026-01-01T00:00:00.000Z"),
+    mk("missing"),
+    mk("garbage", "not-a-date"),
+  ];
+
+  const map = collectOriginals(entries);
+  const ts = (id: string) => (map.get(id) as { timestamp: number }).timestamp;
+
+  assert.equal(ts("valid"), Date.parse("2026-01-01T00:00:00.000Z"), "valid ISO timestamp → its epoch ms");
+  assert.equal(ts("missing"), 0, "missing timestamp → 0 (epoch), not Date.now() — a 'now' value would invalidate pi-ai's prefix-usage tracking for the whole suffix");
+  assert.equal(ts("garbage"), 0, "unparseable timestamp → 0, not NaN — NaN would poison Math.max in pi-ai's getLastAssistantUsageInfo");
+  for (const id of ["valid", "missing", "garbage"]) {
+    assert.ok(Number.isFinite(ts(id)), `${id}: restored timestamp is finite`);
+  }
+});
+
 test("entriesToCoreMessages still skips compaction and model_change", () => {
   const entries: SessionEntry[] = [
     msgEntry("a", user("alpha")),
