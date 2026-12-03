@@ -272,6 +272,8 @@ function wireRepetition(adapter: Record<string, unknown>) {
   wireToolGuardrails(pi, runtime);
   return {
     call: (event: ToolCallEvent) => handlers["tool_call"]!(event, ctx),
+    toolEnd: (event?: Record<string, unknown>) => handlers["tool_execution_end"]?.(event ?? {}, ctx),
+    agentEnd: () => handlers["agent_end"]?.({}, ctx),
     result: (event: ToolResultEvent) => handlers["tool_result"]!(event),
     input: (source: string) => handlers["input"]!({ source }, ctx),
     shutdown: () => handlers["session_shutdown"]!({}, ctx),
@@ -300,17 +302,42 @@ test("repetition guard queues a warning at warn=3 (default) without blocking", (
   assert.match(t, /acp_status/);
 });
 
-test("repetition guard blocks and aborts at abort=5 (default)", () => {
+test("repetition guard blocks at abort=5 without pre-aborting tool_call, then aborts on tool_execution_end", () => {
   const w = wireRepetition({});
   for (const id of ["k1", "k2", "k3", "k4"]) {
     assert.equal(w.call(statusCall(id)), undefined, "below abort must not block");
   }
-  const fifth = w.call(statusCall("k5")) as { block?: boolean; reason?: string };
+  const fifth = w.call(statusCall("k5")) as { block?: boolean; reason?: string; terminate?: boolean };
   assert.equal(fifth?.block, true, "5th identical call must be blocked");
+  assert.equal(fifth?.terminate, true, "blocked call signals batch termination for Pi >= 1.5");
   assert.match(fifth?.reason ?? "", /BLOCKED/);
-  assert.equal(w.ctx.abortCalls, 1, "turn must be aborted exactly once");
+  // Must NOT call ctx.abort() synchronously inside tool_call — Pi's prepareToolCall
+  // checks signal.aborted BEFORE beforeResult.block and would discard `reason`,
+  // persisting a generic "Operation aborted" instead of the BLOCKED notice.
+  assert.equal(w.ctx.abortCalls, 0, "abort must be deferred until after Pi records block.reason");
+  w.toolEnd({ toolCallId: "k5", toolName: "acp_status", isError: true });
+  assert.equal(w.ctx.abortCalls, 1, "turn must be aborted once on tool_execution_end");
+  // Subsequent tool_execution_end without a new abort trigger is a no-op.
+  w.toolEnd({ toolCallId: "k5", toolName: "acp_status", isError: true });
+  assert.equal(w.ctx.abortCalls, 1, "deferred abort fires at most once per blocked call");
+  // Within the same unended turn (e.g. parallel tool batch), a 6th identical call is still blocked.
   const sixth = w.call(statusCall("k6")) as { block?: boolean };
-  assert.equal(sixth?.block, true, "still blocked after abort");
+  assert.equal(sixth?.block, true, "still blocked within the same run before agent_end");
+});
+
+test("repetition guard resets on agent_end so a later extension/intercom wake-up starts fresh", () => {
+  const w = wireRepetition({});
+  for (const id of ["a1", "a2", "a3", "a4"]) w.call(statusCall(id));
+  const fifth = w.call(statusCall("a5")) as { block?: boolean };
+  assert.equal(fifth?.block, true);
+  w.toolEnd();
+  w.agentEnd();
+
+  // Extension-injected wake-up (e.g. intercom) does not emit a user `input` event;
+  // after agent_end reset, its first call must NOT be immediately blocked.
+  w.input("extension");
+  assert.equal(w.call(statusCall("b1")), undefined, "first call after agent_end must be allowed");
+  assert.equal(w.result(statusResult("b1")), undefined, "no warn on first call of new run");
 });
 
 test("repetition guard resets the run when arguments change", () => {
