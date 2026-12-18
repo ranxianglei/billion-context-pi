@@ -3,8 +3,6 @@ import assert from "node:assert/strict";
 import type { SessionMessageEntry } from "@earendil-works/pi-coding-agent";
 import { coreOutToAgentMessages, entriesToCoreMessages } from "../src/messages.js";
 
-const RAW_ARGUMENTS_LIMIT = 1048576;
-
 type AgentMessage = SessionMessageEntry["message"];
 
 function msgEntry(id: string, message: object): SessionMessageEntry {
@@ -59,89 +57,78 @@ function originals(entries: SessionMessageEntry[]): Map<string, AgentMessage> {
   return new Map(entries.map((entry) => [entry.id, entry.message]));
 }
 
-test("coreOutToAgentMessages removes oversized malformed rawArguments without changing parsed arguments or failure history", () => {
-  const args = { command: "printf synthetic", timeout: 10 };
-  const call = toolCall("call_failed", args, "{" + " ".repeat(RAW_ARGUMENTS_LIMIT));
-  const thinking = { type: "thinking", thinking: "Synthetic reasoning", thinkingSignature: "opaque" };
-  const text = { type: "text", text: "Running a synthetic command" };
-  const entries = [
-    msgEntry("assistant", assistant([thinking, text, call])),
-    msgEntry("result", {
-      role: "toolResult",
-      toolCallId: call.id,
-      toolName: call.name,
-      content: [{ type: "text", text: "Malformed tool arguments: synthetic execution failure" }],
-      isError: true,
-      details: { code: "INVALID_ARGUMENTS" },
-      timestamp: 2,
-    }),
-  ];
-  const snapshot = structuredClone(entries);
-  freezeDeep(entries);
-  const cores = entriesToCoreMessages(entries);
-  assert.equal(cores[0]!.text, `${text.text}\n${JSON.stringify(args)}`);
-  const out = coreOutToAgentMessages(cores, originals(entries));
-  const cleanedCall = toolCalls(out[0])[0]!;
-  assert.equal(Object.hasOwn(cleanedCall, "rawArguments"), false);
-  assert.strictEqual(cleanedCall.arguments, args);
-  const { rawArguments: _, ...expectedCall } = call;
-  assert.deepEqual(out[0], assistant([thinking, text, expectedCall]));
-  assert.ok(out[0]?.role === "assistant");
-  assert.strictEqual(out[0].content[0], thinking);
-  assert.strictEqual(out[0].content[1], text);
-  assert.strictEqual(out[1], entries[1]!.message, "error result is not rewritten as success");
-  assert.deepEqual(entries, snapshot, "stored entries remain unchanged");
-  assert.deepEqual(coreOutToAgentMessages(cores, originals(entries)), out, "fresh outbound views are stable");
-  const cleanedOriginals = new Map([["assistant", out[0]!], ["result", out[1]!]]);
-  assert.strictEqual(coreOutToAgentMessages(cores, cleanedOriginals)[0], out[0], "cleanup is idempotent");
-});
-
-test("coreOutToAgentMessages preserves healthy rawArguments byte-for-byte at and below the limit", () => {
+test("coreOutToAgentMessages preserves unchanged rawArguments regardless of size, validity, or absence", () => {
   const args = { command: "printf synthetic" };
-  const raw = '{\n  "command" : "printf synthetic"\n}';
-  for (const length of [raw.length, RAW_ARGUMENTS_LIMIT - 1, RAW_ARGUMENTS_LIMIT]) {
-    const call = toolCall("call_healthy", args, raw.padEnd(length, " "));
+  const rawValues = [undefined, '{\n  "command" : "printf synthetic"\n}', '{not json', '{' + " ".repeat(2_000_000)];
+  for (const raw of rawValues) {
+    const call = toolCall("call_unchanged", args, raw);
     const entry = msgEntry("assistant", assistant([call]));
+    const snapshot = structuredClone(entry);
     freezeDeep(entry);
     const cores = entriesToCoreMessages([entry]);
+    assert.equal(cores[0]!.text, JSON.stringify(args));
     const out = coreOutToAgentMessages(cores, originals([entry]));
     const repeated = coreOutToAgentMessages(cores, originals([entry]));
-    assert.strictEqual(out[0], entry.message, `healthy message identity retained at ${length} characters`);
+    assert.ok(out[0] === entry.message, "unchanged message retains identity even with large or malformed raw bytes");
     assert.strictEqual(toolCalls(out[0])[0], call);
     assert.strictEqual(repeated[0], entry.message);
-    assert.equal(JSON.stringify(repeated), JSON.stringify(out), "repeated outbound bytes are unchanged");
+    assert.equal(JSON.stringify(out), JSON.stringify([snapshot.message]), "raw bytes remain unchanged");
+    assert.equal(JSON.stringify(repeated), JSON.stringify(out), "repeated outbound bytes are stable");
+    assert.deepEqual(entry, snapshot);
   }
 });
 
-test("coreOutToAgentMessages removes small stale rawArguments when kernel text compacts parsed arguments", () => {
-  const call = toolCall("call_compacted", { command: "printf long synthetic text" }, '{ "command": "printf long synthetic text" }');
-  const entry = msgEntry("assistant", assistant([call]));
-  const snapshot = structuredClone(entry);
-  freezeDeep(entry);
-  const compactedArgs = { command: "[compacted]" };
-  const cores = entriesToCoreMessages([entry]).map((core) => ({
-    ...core,
-    text: `[m00001] ${JSON.stringify(compactedArgs)}`,
-  }));
-  const out = coreOutToAgentMessages(cores, originals([entry]));
-  const cleanedCall = toolCalls(out[0])[0]!;
-  assert.equal(Object.hasOwn(cleanedCall, "rawArguments"), false);
-  const { rawArguments: _, ...expectedCall } = call;
-  assert.deepEqual(cleanedCall, { ...expectedCall, arguments: compactedArgs });
-  assert.deepEqual(entry, snapshot);
-  assert.deepEqual(coreOutToAgentMessages(cores, originals([entry])), out);
+test("coreOutToAgentMessages removes stale rawArguments only when kernel text compacts parsed arguments", () => {
+  const args = { command: "printf long synthetic text" };
+  for (const raw of [undefined, '{ "command": "printf long synthetic text" }']) {
+    const call = toolCall("call_compacted", args, raw);
+    const thinking = { type: "thinking", thinking: "Synthetic reasoning", thinkingSignature: "opaque" };
+    const text = { type: "text", text: "Running a synthetic command" };
+    const entries = [
+      msgEntry("assistant", assistant([thinking, text, call])),
+      msgEntry("result", {
+        role: "toolResult",
+        toolCallId: call.id,
+        toolName: call.name,
+        content: [{ type: "text", text: "Synthetic execution failure" }],
+        isError: true,
+        details: { code: "INVALID_ARGUMENTS" },
+        timestamp: 2,
+      }),
+    ];
+    const snapshot = structuredClone(entries);
+    freezeDeep(entries);
+    const compactedArgs = { command: "[compacted]" };
+    const cores = entriesToCoreMessages(entries).map((core) => core.contentType === "tool-call"
+      ? { ...core, text: `[m00001] ${JSON.stringify(compactedArgs)}` }
+      : core);
+    const out = coreOutToAgentMessages(cores, originals(entries));
+    const cleanedCall = toolCalls(out[0])[0]!;
+    assert.equal(Object.hasOwn(cleanedCall, "rawArguments"), false);
+    const { rawArguments: _, ...expectedCall } = call;
+    assert.deepEqual(out[0], assistant([thinking, text, { ...expectedCall, arguments: compactedArgs }]));
+    assert.ok(out[0]?.role === "assistant");
+    assert.strictEqual(out[0].content[0], thinking);
+    assert.strictEqual(out[0].content[1], text);
+    assert.strictEqual(out[1], entries[1]!.message, "error result is not rewritten as success");
+    assert.deepEqual(entries, snapshot, "stored entries remain unchanged");
+    const repeated = coreOutToAgentMessages(cores, originals(entries));
+    assert.deepEqual(repeated, out);
+    assert.equal(JSON.stringify(repeated), JSON.stringify(out), "repeated outbound bytes are stable");
+    const cleanedOriginals = new Map([["assistant", out[0]!], ["result", out[1]!]]);
+    assert.strictEqual(coreOutToAgentMessages(cores, cleanedOriginals)[0], out[0], "cleanup is idempotent");
+  }
 });
 
-test("coreOutToAgentMessages cleans surviving parallel calls while preserving healthy calls and pruning removed calls", () => {
-  const oversized = toolCall("call_oversized", { command: "one" }, " ".repeat(RAW_ARGUMENTS_LIMIT + 1));
-  const stale = toolCall("call_stale", { command: "two" }, '{ "command": "two" }');
-  const healthy = toolCall("call_healthy", { command: "three" }, '{ "command": "three" }');
-  const pruned = toolCall("call_pruned", { command: "four" }, " ".repeat(RAW_ARGUMENTS_LIMIT + 1));
+test("coreOutToAgentMessages removes stale rawArguments only from compacted surviving parallel calls", () => {
+  const stale = toolCall("call_stale", { command: "one" }, '{ "command": "one" }');
+  const unchanged = toolCall("call_unchanged", { command: "two" }, "{" + " ".repeat(2_000_000));
+  const pruned = toolCall("call_pruned", { command: "three" }, '{ "command": "three" }');
   const thinking = { type: "thinking", thinking: "Synthetic parallel reasoning", thinkingSignature: "opaque" };
   const text = { type: "text", text: "Running synthetic calls" };
   const entries = [
-    msgEntry("assistant", assistant([thinking, text, oversized, stale, healthy, pruned])),
-    ...[oversized, stale, healthy, pruned].map((call) => msgEntry(`result_${call.id}`, {
+    msgEntry("assistant", assistant([thinking, text, stale, unchanged, pruned])),
+    ...[stale, unchanged, pruned].map((call) => msgEntry(`result_${call.id}`, {
       role: "toolResult",
       toolCallId: call.id,
       toolName: call.name,
@@ -160,49 +147,34 @@ test("coreOutToAgentMessages cleans surviving parallel calls while preserving he
       : core);
   const out = coreOutToAgentMessages(cores, originals(entries));
   const calls = toolCalls(out[0]);
-  assert.deepEqual(calls.map((call) => call.id), [oversized.id, stale.id, healthy.id]);
+  assert.deepEqual(calls.map((call) => call.id), [stale.id, unchanged.id]);
   assert.equal(Object.hasOwn(calls[0]!, "rawArguments"), false);
-  assert.equal(Object.hasOwn(calls[1]!, "rawArguments"), false);
-  const { rawArguments: _oversizedRaw, ...expectedOversized } = oversized;
-  const { rawArguments: _staleRaw, ...expectedStale } = stale;
-  assert.deepEqual(out[0], assistant([thinking, text, expectedOversized, { ...expectedStale, arguments: compactedArgs }, healthy]));
-  assert.strictEqual(calls[0]!.arguments, oversized.arguments);
-  assert.strictEqual(calls[2], healthy);
+  assert.ok(calls[1] === unchanged, "uncompacted parallel call retains all raw bytes and identity");
+  const { rawArguments: _, ...expectedStale } = stale;
+  assert.deepEqual(out[0], assistant([thinking, text, { ...expectedStale, arguments: compactedArgs }, unchanged]));
   assert.ok(out[0]?.role === "assistant");
   assert.strictEqual(out[0].content[0], thinking);
-  assert.equal(out.length, 4);
+  assert.equal(out.length, 3);
   for (let i = 1; i < out.length; i++) assert.strictEqual(out[i], entries[i]!.message);
   const repeated = coreOutToAgentMessages(cores, originals(entries));
   assert.deepEqual(repeated, out);
-  assert.strictEqual(toolCalls(repeated[0])[2], healthy);
+  assert.equal(JSON.stringify(repeated), JSON.stringify(out), "repeated outbound bytes are stable");
+  assert.strictEqual(toolCalls(repeated[0])[1], unchanged);
   assert.deepEqual(entries, snapshot);
 });
 
-test("coreOutToAgentMessages leaves unchanged calls without rawArguments alone", () => {
-  const call = toolCall("call_no_raw", { command: "printf synthetic" });
+test("coreOutToAgentMessages preserves original calls when kernel text cannot provide compacted arguments", () => {
+  const call = toolCall("call_unparseable", { command: "printf synthetic" }, '{ "command": "printf synthetic" }');
   const entry = msgEntry("assistant", assistant([call]));
+  const snapshot = structuredClone(entry);
   freezeDeep(entry);
-  const cores = entriesToCoreMessages([entry]);
-  const out = coreOutToAgentMessages(cores, originals([entry]));
-  assert.strictEqual(out[0], entry.message);
-  assert.strictEqual(toolCalls(out[0])[0], call);
-  assert.strictEqual(coreOutToAgentMessages(cores, originals([entry]))[0], entry.message);
-});
-
-test("coreOutToAgentMessages does not truncate oversized parsed arguments to meet the raw limit", () => {
-  const args = { command: "x".repeat(RAW_ARGUMENTS_LIMIT + 1) };
-  for (const raw of [undefined, JSON.stringify(args)]) {
-    const call = toolCall("call_large_parsed", args, raw);
-    const entry = msgEntry("assistant", assistant([call]));
-    const snapshot = structuredClone(entry);
-    freezeDeep(entry);
-    const cores = entriesToCoreMessages([entry]);
+  for (const text of [undefined, "", "[m00001] not JSON", '[m00001] {"command":']) {
+    const cores = entriesToCoreMessages([entry]).map((core) => ({ ...core, text }));
     const out = coreOutToAgentMessages(cores, originals([entry]));
-    const cleanedCall = toolCalls(out[0])[0]!;
-    assert.strictEqual(cleanedCall.arguments, args);
-    assert.ok(JSON.stringify(cleanedCall.arguments).length > RAW_ARGUMENTS_LIMIT, "oversized parsed arguments remain outside this fix");
-    assert.equal(Object.hasOwn(cleanedCall, "rawArguments"), false);
-    if (raw === undefined) assert.strictEqual(out[0], entry.message);
+    assert.strictEqual(out[0], entry.message);
+    assert.strictEqual(toolCalls(out[0])[0], call);
+    assert.strictEqual(coreOutToAgentMessages(cores, originals([entry]))[0], entry.message);
+    assert.equal(JSON.stringify(out), JSON.stringify([snapshot.message]));
     assert.deepEqual(entry, snapshot);
   }
 });

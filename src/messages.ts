@@ -401,8 +401,6 @@ function compactedArgsFrom(kernelText: string | undefined, originalArgs: unknown
   return parsed;
 }
 
-const MAX_RAW_ARGUMENTS_CHARS = 1048576;
-
 function syncToolCallArgs(
   blocks: unknown[],
   kernelTextFor: (callId: string) => string | undefined,
@@ -412,11 +410,9 @@ function syncToolCallArgs(
     const b = block as { type?: string; id?: string; arguments?: unknown; rawArguments?: unknown };
     if (b.type !== "toolCall" || !b.id) return block;
     const compacted = compactedArgsFrom(kernelTextFor(b.id), b.arguments);
-    const oversizedRaw = typeof b.rawArguments === "string" && b.rawArguments.length > MAX_RAW_ARGUMENTS_CHARS;
-    if (compacted === null && !oversizedRaw) return block;
+    if (compacted === null) return block;
     changed = true;
-    const synced = { ...b };
-    if (compacted !== null) synced.arguments = compacted;
+    const synced = { ...b, arguments: compacted };
     // Some hosts prefer raw bytes over parsed arguments when replaying history.
     delete synced.rawArguments;
     return synced;
